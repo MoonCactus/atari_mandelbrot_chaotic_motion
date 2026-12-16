@@ -10,3 +10,109 @@ I think I lost the full source code in a serie of harddrive crashes in the begin
 At the time our group was named Chaotic Motion, and later on Albedo 0.12 when we merged with Fashion. We coded a lot and were working on early soundtract/fullscreens but we released very few demos in fact. We naively worked way too much on our own megademo that we never released :D
 
 jeremie.francois@gmail.com / jeremie@tecrd.com / MoonCactus ;)
+
+
+
+Update - What Claude Opus thinks about it in december 2026. This is pure science fiction when I think about the times...
+
+
+● man_v35.s: Mandelbrot explorer for Atari ST, 68000 assembly
+
+  This is a small, interactive Mandelbrot renderer for the Atari ST. Moon Cactus wrote it in November 1991 (v3.5). The French comments read like a tutorial, and the on-screen text credits "Albedo 0.12".
+
+  It can be built two ways:
+  - boot=0: a .PRG program. It enters supervisor mode with Supexec (XBIOS $26) and ends with Pterm0.
+  - boot=1: a boot sector. It starts with a bra.s and leaves room for the BPB. All code is PC-relative or relative to a0, so it runs wherever it is loaded.
+
+  The whole thing is a few hundred bytes. I had no 68K assembler here, so I could not assemble it to measure.
+
+  How it runs
+
+  1. If mono=0 (PRG only), it pokes $ff8260 to force low resolution. It toggles 50/60 Hz around a stop #$2300 to avoid bitplane shift glitches.
+  2. It checks the resolution. In high res (mono), it patches its own code for 1 plane and 640 pixels (details below).
+  3. It saves SR, sets IPL 7 ($2700), loads the 16-colour palette and prints the banner with Cconws.
+  4. It draws from the bottom-right corner of the screen backwards. Each row goes right to left, and rows go bottom to top. a4 starts at _v_bas_ad + 32000 - 8.
+  5. After each finished row, it polls the keyboard. When the image is done, it keeps polling forever.
+  6. Space runs rte. That pops the SR saved at okrez plus the return address pushed by Supexec, so it is a clean return.
+
+  Maths core (man_v35.s:153-184)
+
+  Numbers are 8.24 fixed point (f = 2^24). The escape test is |z|² > 4 (out = 4*f).
+
+  The key trick is asl.l #4 followed by swap. Together they give x >> 12, which is x divided by √f, as a 16-bit word. Squaring that with one muls gives x² directly in 8.24 format. Each iteration therefore costs exactly 3 MULS (x², y², x·y), which is the minimum. Everything else is cheap register work, roughly 250–350 cycles per iteration.
+
+  Other tricks:
+  - bra.s optim skips the first iteration, because z₁ = c.
+  - dbpl d1,next_it does two jobs in one instruction: it counts iterations and exits on escape. dbcc leaves the flags alone, so the next bmi can tell "escaped" from "count ran out".
+  - Points inside the set are not plotted (colour 0).
+  - Colour = remaining counter & 31, folded with not into a 0→15→0 ramp. The comment says 32-d1, but not actually computes 31-d1, which is the correct mirror.
+
+  Plotting
+
+  - In low res, the 4 interleaved planes are written with or d4,n(a4). lsr/bcc replaces btst/bset, which are slower.
+  - The pixel mask is the immediate operand of move #1,d4. It is rotated directly in the code with rol mask-echy(a0). When the carry comes out after 16 pixels, it steps to the next 16-pixel block.
+
+  Self-modifying code (all through a0 = echy+2)
+
+  ┌─────────────────┬─────────────────────────────────────────┬─────────────────────────┐
+  │     Target      │                 Change                  │         Purpose         │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ bit1            │ lsr d1 → $6000+disp = bra.s finplot     │ mono: plane 0 only      │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ sublarg         │ addq.b #4: $514C → $554C (subq #8 → #2) │ mono: 2 bytes per 16 px │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ adrdeb disp     │ 32000-8 → 32000-2                       │ mono: start address     │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ max_x imm       │ asl → 640                               │ mono: row width         │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ echx / echy imm │ asr → /2                                │ mono: pixel step        │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ mask imm        │ rol each pixel                          │ current pixel bit       │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ iter moveq byte │ ( ) keys ±1                             │ max iterations          │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ co_x / co_y imm │ cursor keys                             │ pan                     │
+  ├─────────────────┼─────────────────────────────────────────┼─────────────────────────┤
+  │ echy imm (+ a5) │ - + keys                                │ zoom                    │
+  └─────────────────┴─────────────────────────────────────────┴─────────────────────────┘
+
+  Keys
+
+  The keyboard is read directly from the ACIA at $fffffc02. Interrupts are off, so this is plain polling.
+
+  It compares by subtracting step by step from one register, which keeps the code short. Codes: $39 Space, $4a/$4e keypad -/+, $48/$4b/$4d/$50 cursor keys, $63/$64 keypad (/). So ( ) - + are the keypad keys, not the main keyboard ones.
+
+  The ACIA data register keeps the last byte, so holding a key repeats the action after every row until the key-release code arrives.
+
+  Zooming keeps echx = -echy (they are equal at the start: 4.8/320 = 3/200). It anchors on the bottom-right corner, as the header comment says. Panning moves 4 pixels at any zoom level.
+
+  Small clever details
+
+  - The banner has no null terminator. The palette's first word ($000) ends the string.
+  - The first text line is exactly 40 characters, one line in low res. ESC v turns on wrapping.
+  - The text is 80 bytes in total, so the palette starts on an even address without an even directive.
+  - finkey sits between the key tests so that every branch can stay bra.s.
+
+  Bugs and limits
+
+  1. Mono scale bug (man_v35.s:101-102): asr (a0) on memory only shifts a word, here the high word of the long immediate. Bit 16 is lost instead of moving into the low word.
+     - $0003D70A becomes $0001D70A (120586) instead of 125829, about 4.2% too small.
+     - Both axes have the same error, so the aspect ratio is fine. The view just shrinks to about [-2.6, 2.0] × [-1.5, 1.375].
+     - Fix: move.l (a0),d0 / asr.l #1,d0 / move.l d0,(a0) / neg.l d0 / move.l d0,echx-echy(a0).
+  2. Iteration range (man_v35.s:325): the comment says "0-255", but moveq sign-extends. Values 128–255, and going below 0, become negative words, so dbpl runs about 65k iterations per pixel and the render seems frozen.
+  3. Overflow: asl.l #4 drops the top bits, so coordinates wrap modulo 16 once |x| or |y| ≥ 8. This causes the "several Mandelbrots" the author mentions when zoomed far out. Squares only keep 12 fractional bits, so zooming in gets blocky early (around 2⁻¹² ≈ 0.00024).
+  4. addq.b #8,d0 (man_v35.s:249) adds to the low byte only, so it can wrap without carrying. This adds to the zoom quirks the author already admits to.
+  5. ST/STE (68000) only. On a TT or Falcon (68030), the instruction cache breaks the self-modifying code, rte expects a format word, and $ff8260 behaves differently.
+  6. Medium res is not handled. Bit 1 is clear there, so the code treats it as low res and draws garbage.
+  7. Forced low res (mono=0) pokes the hardware behind the OS's back. The line-A/VT52 variables still describe the old mode, so the banner can come out garbled.
+  8. Mouse packets also arrive at $fffffc02. A large mouse movement byte could match a key code and trigger a spurious zoom or pan.
+  9. Nothing is restored on exit: palette, resolution and screen stay as they are.
+  10. The banner is printed onto the screen and the Mandelbrot is drawn over it with or, so the text stays mixed into the first image until the first key clears the screen.
+  11. In boot mode, bra.s + ds.b 30 puts the code at $20. The BPB ends at $1E, so 2 bytes are wasted, which matters in a 512-byte sector. The installer also has to set the $1234 checksum.
+
+  Overall it is tight, well-thought-out 1991 demoscene-style code. The best idea is the 3-MULS iteration using √f pre-scaling. The real bug is #1. Most of the rest are known limits or edge cases.
+
+✻ Brewed for 2m 37s · done 8:43
+
+※ recap: I analysed man_v35.s, your 1991 Atari ST Mandelbrot explorer in 68000 assembly, and found it clever, with one real bug: in mono mode, the asr halves only the scale's high word. Next step: tell me whether to apply that fix. (turn off recaps in /config)
+
